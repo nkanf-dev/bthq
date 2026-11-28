@@ -2,7 +2,7 @@ import Foundation
 import CoreAudio
 import Darwin
 
-private let version = "0.1.0"
+private let version = "0.1.1"
 private let serviceLabel = "top.kanglives.bthq"
 private let plistPath = NSString(string: "~/Library/LaunchAgents/\(serviceLabel).plist").expandingTildeInPath
 private let logPath = NSString(string: "~/Library/Logs/bthq.log").expandingTildeInPath
@@ -15,6 +15,26 @@ private var consecutiveFailures = 0
 private var lastDirectMicLogTime = Date.distantPast
 private var observedDeviceIDs = Set<AudioDeviceID>()
 private var pendingReconcileWork: DispatchWorkItem?
+
+private let useChinese: Bool = {
+    let env = ProcessInfo.processInfo.environment
+    if let forced = env["BTHQ_LANG"]?.lowercased(), !forced.isEmpty {
+        return forced.hasPrefix("zh")
+    }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let val = env[key]?.lowercased(), !val.isEmpty {
+            if val.hasPrefix("zh") { return true }
+            if val.hasPrefix("en") { return false }
+            if val.hasPrefix("c") || val.hasPrefix("posix") { break }
+            return false
+        }
+    }
+    return Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") ?? false
+}()
+
+func t(_ zh: String, _ en: String) -> String {
+    useChinese ? zh : en
+}
 
 func logMsg(_ msg: String) {
     let ts = ISO8601DateFormatter().string(from: Date())
@@ -290,41 +310,44 @@ func startService() -> Int32 {
        let pid = getDaemonPID(), pid > 0,
        existingPlist.contains("<string>\(exePath)</string>") {
         logQueue.sync { reconcile(reason: "manual-start") }
-        print("bthq 守护已在运行中 (PID \(pid))")
+        print(t("bthq 守护已在运行中 (PID \(pid))", "bthq guard is already running (PID \(pid))"))
         printAudioSummary()
         return 0
     }
     do {
         try writeLaunchAgentPlist()
     } catch {
-        fputs("写入 LaunchAgent 配置失败: \(error)\n", stderr)
+        fputs("\(t("写入 LaunchAgent 配置失败", "Failed to write LaunchAgent plist")): \(error)\n", stderr)
         return 1
     }
     _ = runCmd("/bin/launchctl", ["bootout", serviceTarget()])
     let res = runCmd("/bin/launchctl", ["bootstrap", guiDomain(), plistPath])
     if res.status != 0 {
-        fputs("启动失败: \(res.stderr.isEmpty ? res.stdout : res.stderr)\n", stderr)
+        let detail = res.stderr.isEmpty ? res.stdout : res.stderr
+        fputs("\(t("启动失败", "Failed to start")): \(detail)\n", stderr)
         return 1
     }
     _ = runCmd("/bin/launchctl", ["kickstart", "-k", serviceTarget()])
     usleep(300_000)
     let pid = getDaemonPID() ?? 0
-    print("bthq 守护已开启 (PID \(pid > 0 ? "\(pid)" : "running"))")
+    let pidText = pid > 0 ? "\(pid)" : "running"
+    print(t("bthq 守护已开启 (PID \(pidText))", "bthq guard started (PID \(pidText))"))
     printAudioSummary()
     return 0
 }
 
 func stopService() -> Int32 {
     if getDaemonPID() == nil {
-        print("bthq 守护当前已关闭")
+        print(t("bthq 守护当前已关闭", "bthq guard is already stopped"))
         return 0
     }
     let res = runCmd("/bin/launchctl", ["bootout", serviceTarget()])
     if res.status != 0 && getDaemonPID() != nil {
-        fputs("关闭失败: \(res.stderr.isEmpty ? res.stdout : res.stderr)\n", stderr)
+        let detail = res.stderr.isEmpty ? res.stdout : res.stderr
+        fputs("\(t("关闭失败", "Failed to stop")): \(detail)\n", stderr)
         return 1
     }
-    print("bthq 守护已关闭")
+    print(t("bthq 守护已关闭", "bthq guard stopped"))
     return 0
 }
 
@@ -356,7 +379,9 @@ func printAudioSummary() {
         if d == defSys { flags.append("DEF_SYS") }
         var extra = ""
         if bt && outCh > 0 {
-            extra = (sr >= 44100.0 && outCh >= 2) ? " [A2DP 高音质]" : " [HFP 低音质]"
+            extra = (sr >= 44100.0 && outCh >= 2)
+                ? t(" [A2DP 高音质]", " [A2DP Hi-Fi]")
+                : t(" [HFP 低音质]", " [HFP Low-Quality]")
         }
         print("id=\(d) \(bt ? "BT" : "nonBT") name=\"\(name)\"\(extra) uid=\"\(uid)\" in=\(inCh) out=\(outCh) sr=\(sr) running=\(run) flags=\(flags.joined(separator: ","))")
     }
@@ -364,27 +389,49 @@ func printAudioSummary() {
 
 func printFullStatus() {
     if let pid = getDaemonPID() {
-        print("守护状态: 开启 (PID \(pid > 0 ? "\(pid)" : "loaded"))")
+        let pidText = pid > 0 ? "\(pid)" : "loaded"
+        print(t("守护状态: 开启 (PID \(pidText))", "Guard status: active (PID \(pidText))"))
     } else {
-        print("守护状态: 关闭")
+        print(t("守护状态: 关闭", "Guard status: stopped"))
     }
     printAudioSummary()
 }
 
 func printUsage() {
-    print("""
-    bthq v\(version) — macOS 蓝牙耳机高音质 (A2DP) 守护工具
+    print(t(
+        """
+        bthq v\(version) — macOS 蓝牙耳机高音质 (A2DP) 守护工具
 
-    用法:
-      bthq                   一键切换开启/关闭高音质守护
-      bthq on  | start       开启守护并立即恢复高音质
-      bthq off | stop        关闭守护
-      bthq status            查看当前守护状态与音频模式 (A2DP/HFP)
-      bthq fix               立即执行一次检测与高音质恢复
-      bthq log               查看最近守护日志
-      bthq version           显示版本
-      bthq help              显示帮助
-    """)
+        用法:
+          bthq                   一键切换开启/关闭高音质守护
+          bthq on  | start       开启守护并立即恢复高音质
+          bthq off | stop        关闭守护
+          bthq status            查看当前守护状态与音频模式 (A2DP/HFP)
+          bthq fix               立即执行一次检测与高音质恢复
+          bthq log               查看最近守护日志
+          bthq version           显示版本
+          bthq help              显示帮助
+
+        环境变量:
+          BTHQ_LANG=zh|en        强制切换显示语言
+        """,
+        """
+        bthq v\(version) — Keep macOS Bluetooth headphones in high-quality A2DP stereo
+
+        Usage:
+          bthq                   Toggle the background guard on/off
+          bthq on  | start       Start guard and restore A2DP immediately
+          bthq off | stop        Stop guard
+          bthq status            Show guard status and audio profiles (A2DP/HFP)
+          bthq fix               Run one immediate check & A2DP restore
+          bthq log               Show recent daemon logs
+          bthq version           Show version
+          bthq help              Show this help
+
+        Environment:
+          BTHQ_LANG=en|zh        Force output language
+        """
+    ))
 }
 
 func attachDeviceListenersIfNeeded(_ devices: [AudioDeviceID]) {
@@ -563,7 +610,7 @@ case "fix", "--once":
 case "log", "--log":
     let txt = (try? String(contentsOfFile: logPath, encoding: .utf8)) ?? ""
     let lines = txt.split(separator: "\n", omittingEmptySubsequences: false).suffix(30).joined(separator: "\n")
-    print(lines.isEmpty ? "(暂无日志)" : lines)
+    print(lines.isEmpty ? t("(暂无日志)", "(no logs yet)") : lines)
     exit(0)
 case "version", "-v", "--version":
     print("bthq \(version)")
@@ -574,7 +621,7 @@ case "help", "-h", "--help":
 case "--daemon":
     break
 default:
-    fputs("未知参数: \(cmd)\n", stderr)
+    fputs("\(t("未知参数", "Unknown command")): \(cmd)\n", stderr)
     printUsage()
     exit(2)
 }

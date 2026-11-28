@@ -5,30 +5,32 @@
 <h1 align="center">bthq</h1>
 
 <p align="center">
-  一键守护 macOS 蓝牙耳机高音质（A2DP 立体声），防止通话软件自动切到低音质麦克风模式（HFP）。
+  Keep macOS Bluetooth headphones in high-quality A2DP stereo mode with one command.
+</p>
+
+<p align="center">
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 ---
 
-## 为什么需要它？
+## Why?
 
-在 macOS 上，只要系统默认输入被切到蓝牙耳机麦克风，或通信软件占用了蓝牙输出流导致驱动卡在 **HFP/eSCO（16 kHz 单声道）**，耳机音质就会断崖式下降，甚至切回系统麦克风后依然无法自愈。
+On macOS, when an app activates a Bluetooth headset's microphone (or when system default input switches to the headset), CoreAudio drops the output profile from **A2DP (44.1 kHz stereo)** to **HFP/eSCO (16 kHz mono)**. Even after switching input back to the built-in Mac mic, `BTAudioHALPlugin` often stays latched in HFP while output audio is streaming.
 
-`bthq` 通过 CoreAudio 事件监听实现两件事：
-1. **锁定麦克风**：一旦系统默认输入切到蓝牙设备，立即切回 Mac 内置麦克风（或非蓝牙麦克风）。
-2. **恢复 A2DP**：若蓝牙输出卡在 `< 44.1 kHz` / 单声道而蓝牙麦克风空闲，优先直接恢复高采样率；若持续播放导致系统拒绝切换，则通过静音虚拟输出设备瞬时释放再切回，恢复 44.1 kHz 立体声。
+`bthq` watches CoreAudio events and does two things:
+1. **Locks input away from Bluetooth**: whenever Default Input switches to a Bluetooth device, it immediately restores the Mac built-in (or non-Bluetooth) microphone.
+2. **Restores A2DP stereo**: if Bluetooth output stays stuck below `44.1 kHz` / 2ch while the Bluetooth mic is idle, it restores full sample rate directly or briefly bounces output through a silent virtual audio device so `BTAudioHALPlugin` drops eSCO and returns to A2DP.
 
----
+## Install
 
-## 安装
-
-### Homebrew（推荐）
+### Homebrew
 
 ```sh
 brew install nkanf-dev/tap/bthq
 ```
 
-### 从源码安装
+### Build from source
 
 ```sh
 git clone https://github.com/nkanf-dev/bthq.git
@@ -36,25 +38,23 @@ cd bthq
 make install PREFIX="$HOME/.local"
 ```
 
----
-
-## 用法
+## Usage
 
 ```sh
-bthq             # 一键切换开启 / 关闭后台守护
-bthq on          # 开启守护并立即恢复高音质（注册开机自启 LaunchAgent）
-bthq off         # 关闭守护并卸载 LaunchAgent
-bthq status      # 查看守护状态与当前音频设备模式（A2DP / HFP）
-bthq fix         # 立即执行一次检查与恢复（不开启后台守护）
-bthq log         # 查看最近日志
+bthq             # Toggle background guard on / off
+bthq on          # Start LaunchAgent guard and restore A2DP immediately
+bthq off         # Stop LaunchAgent guard
+bthq status      # Show guard status and audio profiles (A2DP / HFP)
+bthq fix         # Run one immediate check & restore without starting daemon
+bthq log         # Show recent guard logs
 ```
 
----
+CLI output follows your system language (`en` / `zh`), and can be overridden with `BTHQ_LANG=en` or `BTHQ_LANG=zh`.
 
-## 说明
+## Notes
 
-- 如果你在特定应用（如 QQ / 浏览器）的**应用内音频设置**中手动指定了蓝牙耳机麦克风，应用会绕过系统默认输入直接打开蓝牙麦克风；请将应用内输入保持为「系统默认」或「MacBook 麦克风」。
-- 零第三方依赖，纯 Swift + CoreAudio 实现。
+- Zero third-party dependencies (pure Swift + CoreAudio).
+- If an app explicitly overrides system settings to open the Bluetooth microphone directly inside its own audio preferences, keep its in-app microphone set to **System Default** or **MacBook Microphone**.
 
 ## License
 
